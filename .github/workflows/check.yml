@@ -1,0 +1,52 @@
+name: MCP
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore: ["**.md"]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Local server
+        working-directory: starter
+        run: |
+          python -m pip install -r requirements.txt
+          sed '/mcp.tool()(lookup_club_room)/d' server.py > ping_only.py
+          python ping_only.py --host 127.0.0.1 --port 8000 &
+          pid=$!
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8000/healthz -o /dev/null
+          python ../client.py ping
+          kill "$pid"
+          wait "$pid" || true
+          python -m unittest discover -s tests -v
+          python server.py --host 127.0.0.1 --port 8000 &
+          pid=$!
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8000/healthz -o /dev/null
+          python ../client.py lookup
+          kill "$pid"
+          wait "$pid" || true
+      - name: Docker
+        working-directory: starter
+        run: |
+          docker build -t club-mcp .
+          docker run --rm -d --name clubs -p 127.0.0.1:8000:8000 club-mcp
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8000/healthz -o /dev/null
+          docker ps --filter name=clubs
+          python ../client.py lookup
+      - name: Qwen
+        run: |
+          docker run --rm -d --name ollama -p 127.0.0.1:11435:11434 ollama/ollama
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:11435/api/tags -o /dev/null
+          docker exec ollama ollama pull qwen3:4b >/dev/null 2>&1
+          python client.py chat
+      - name: Stop containers
+        if: always()
+        run: docker stop clubs ollama || true
